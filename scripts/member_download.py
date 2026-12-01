@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read member resources through the member's own GitHub CLI login.
+"""Read member resources with a member key or the member's own GitHub CLI login.
 
 PDF materialization follows scripts/pdf_store.py in the original question library:
 fetch a content-addressed Release shard, validate it, then validate each selected
@@ -18,6 +18,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,18 +147,19 @@ def select_assets(rows, courses, names, ids):
             and (not ids or row['id'] in ids)]
 
 
-def select_questions(rows, courses, ids):
+def select_questions(rows, courses, ids, years=()):
     known = {row['id'] for row in rows}
     missing = set(ids) - known
     if missing:
         raise DownloadError('找不到题号：' + ', '.join(sorted(missing)))
     courses = {course.casefold() for course in courses}
-    return [row for row in rows if (not courses or row['course_id'].casefold() in courses) and (not ids or row['id'] in ids)]
+    years = {str(year) for year in years}
+    return [row for row in rows if (not courses or row['course_id'].casefold() in courses) and (not ids or row['id'] in ids) and (not years or str(row.get('year', '')) in years)]
 
 
 def select_paths(rows, courses, ids, paths):
     if courses or ids:
-        found = select_questions(rows, courses, ids)
+        found = select_questions(rows, courses, ids, ())
         selected = {path for row in found for path in row['paths']}
         if paths:
             selected &= set(paths)
@@ -376,6 +380,168 @@ def materialize_plan(paths, root, replace=False):
     return index, groups, present
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise DownloadError('会员接口不应跳转到其他地址。')
+
+
+def portal_settings(args):
+    base = (getattr(args, 'portal', '') or os.environ.get('STEM_MEMBER_PORTAL', '')).strip().rstrip('/')
+    key_file = os.environ.get('STEM_MEMBER_KEY_FILE', '').strip()
+    key = os.environ.get('STEM_MEMBER_KEY', '').strip()
+    if key and key_file:
+        raise DownloadError('请只设置 STEM_MEMBER_KEY 或 STEM_MEMBER_KEY_FILE 其中一项。')
+    if key_file:
+        try:
+            key = Path(key_file).read_text(encoding='utf-8').strip()
+        except OSError as exc:
+            raise DownloadError('无法读取会员密钥文件。') from exc
+    if bool(base) != bool(key):
+        raise DownloadError('使用会员密钥时，请同时提供网站地址和密钥。地址用 --portal 或 STEM_MEMBER_PORTAL，密钥用环境变量 STEM_MEMBER_KEY 或 STEM_MEMBER_KEY_FILE。')
+    if not base:
+        return None
+    parts = urllib.parse.urlsplit(base)
+    if parts.username or parts.password or parts.scheme not in ('http', 'https') or not parts.hostname:
+        raise DownloadError('会员网站地址无效。')
+    if parts.scheme != 'https' and parts.hostname not in ('127.0.0.1', 'localhost'):
+        raise DownloadError('会员网站须使用 HTTPS。')
+    if not key.startswith('smk_'):
+        raise DownloadError('会员密钥格式无效。')
+    return base, key
+
+
+def portal_query(args):
+    pairs = []
+    for name in ('course', 'year', 'question', 'path', 'name'):
+        for value in getattr(args, name, []) or []:
+            pairs.append((name, str(value)))
+    return pairs
+
+
+def portal_call(base, key, path, query=None, accept='application/json'):
+    target = urllib.parse.urljoin(base + '/', path.lstrip('/'))
+    if urllib.parse.urlsplit(target).netloc != urllib.parse.urlsplit(base).netloc:
+        raise DownloadError('会员接口地址无效。')
+    if query:
+        target += '?' + urllib.parse.urlencode(query, doseq=True)
+    request = urllib.request.Request(target, headers={'Authorization': 'Bearer ' + key, 'Accept': accept, 'User-Agent': 'stem-member-download'})
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        with opener.open(request, timeout=120) as response:
+            return response.status, response.headers, response.read()
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        message = '会员接口没有完成请求。'
+        try:
+            body = json.loads(raw.decode('utf-8'))
+            code = body.get('error') if isinstance(body, dict) else None
+            if code == 'QUOTA_EXCEEDED':
+                message = '今天的下载量已达上限。'
+            elif code == 'BUNDLE_TOO_LARGE':
+                message = '所选范围超过单次打包上限，请缩小课程或年份，或按文件下载。'
+            elif code in ('ACCESS_KEY_REJECTED', 'ACCESS_KEY_REQUIRED'):
+                message = '会员密钥无效或已停用。'
+            elif code == 'ACCOUNT_SUSPENDED':
+                message = '会员访问已停用。'
+            elif code == 'SELECTION_REQUIRED':
+                message = '请先选择课程、年份、题号或文件。'
+            elif code:
+                message = '会员接口返回 ' + str(code) + '。'
+        except (UnicodeError, ValueError):
+            pass
+        raise DownloadError(message) from exc
+    except urllib.error.URLError as exc:
+        raise DownloadError('暂时无法连接会员网站。') from exc
+
+
+def portal_json(base, key, path, query=None):
+    status, _headers, raw = portal_call(base, key, path, query)
+    if status != 200:
+        raise DownloadError('会员接口没有完成请求。')
+    try:
+        return json.loads(raw.decode('utf-8'))
+    except (UnicodeError, ValueError) as exc:
+        raise DownloadError('会员接口返回的清单无效。') from exc
+
+
+def portal_plan_query(args):
+    if getattr(args, 'all', False):
+        raise DownloadError('会员密钥不能一次下载全库。请选择课程、年份或文件，并先 dry-run。')
+    if getattr(args, 'asset', None):
+        raise DownloadError('会员密钥模式请用 --name 选择资料包名称。')
+    query = portal_query(args)
+    if not query:
+        raise DownloadError('请用 --course、--year、--question、--path 或 --name 选择资料。')
+    return query
+
+
+def save_bytes(root, relative, payload, size, digest, replace):
+    if size is not None and len(payload) != size:
+        raise DownloadError(f'文件大小不符：{relative}')
+    actual = hashlib.sha256(payload).hexdigest()
+    if digest and actual != digest:
+        raise DownloadError(f'文件摘要不符：{relative}')
+    dest = target_path(root, relative)
+    if valid_file(dest, len(payload), actual):
+        return 'present'
+    if dest.exists() and not replace:
+        raise DownloadError(f'已有文件未通过摘要核对：{relative}。请移走该文件，或显式加 --replace。')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.member-download-', dir=dest.parent) as temp:
+        incoming = Path(temp) / 'file'
+        incoming.write_bytes(payload)
+        target_path(root, relative)
+        os.replace(incoming, dest)
+    return 'downloaded'
+
+
+def portal_download_target(base, key, row, root, replace):
+    if row.get('kind') == 'package':
+        query = [('asset', row['asset'])]
+        relative = row['asset']
+        size = row.get('assetBytes')
+        digest = row.get('assetSha256') or row.get('sha256')
+    else:
+        query = [('path', row['path'])]
+        relative = row['path']
+        size = row.get('bytes')
+        digest = row.get('sha256')
+    _status, headers, payload = portal_call(base, key, '/api/v1/content', query, 'application/octet-stream')
+    header_digest = headers.get('X-Content-SHA256')
+    if digest and header_digest and header_digest != digest:
+        raise DownloadError(f'文件摘要不符：{relative}')
+    return save_bytes(root, relative, payload, size, digest or header_digest, replace)
+
+
+def portal_main(args, base, key):
+    if args.command == 'courses':
+        emit(portal_json(base, key, '/api/v1/courses').get('courses', []), args.json)
+        return
+    if args.command == 'questions':
+        query = portal_query(args) + [('limit', str(args.limit or 100))]
+        body = portal_json(base, key, '/api/v1/files', query)
+        emit({'total': body.get('total', 0), 'questions': body.get('files', [])}, args.json)
+        return
+    query = portal_plan_query(args)
+    plan = portal_json(base, key, '/api/v1/plan', query)
+    if args.command == 'list' or getattr(args, 'dry_run', False):
+        if args.json:
+            emit(plan, True)
+        else:
+            print(f'待下载 {plan.get("fileCount", 0)} 项，已知 {plan.get("knownBytes", 0)} 字节，今日剩余 {plan.get("dailyRemaining", 0)} 字节。')
+        return
+    if not plan.get('fileCount'):
+        raise DownloadError('没有符合条件的资料。')
+    if plan.get('filesTruncated'):
+        raise DownloadError('下载计划只返回了前 200 项。请缩小课程或年份后重试。')
+    if not args.json:
+        print(f'将下载 {plan.get("fileCount", 0)} 项，已知 {plan.get("knownBytes", 0)} 字节。', file=sys.stderr)
+    results = []
+    for row in plan.get('files', []):
+        results.append({'path': row.get('path'), 'status': portal_download_target(base, key, row, args.output, args.replace)})
+    emit({'files': results, 'output': str(args.output.resolve())}, args.json)
+
+
 def plan_summary(rows):
     return {'repository': REPO, 'assets': rows, 'totalBytes': sum(row['size'] for row in rows)}
 
@@ -405,8 +571,10 @@ def parse_args(argv=None):
     for command in ['list', 'courses', 'questions', 'download', 'materialize']:
         item = sub.add_parser(command)
         item.add_argument('--json', action='store_true', help='输出 JSON，供自动化读取')
+        item.add_argument('--portal', default='', help='会员网站地址。设置后从 STEM_MEMBER_KEY 读取密钥，不再使用 GitHub CLI')
         if command != 'courses':
             item.add_argument('--course', action='append', default=[], help='课程编号，可重复；与其他条件取交集')
+            item.add_argument('--year', action='append', default=[], help='年份，可重复；与其他条件取交集')
         if command in ['list', 'download']:
             item.add_argument('--name', action='append', default=[], help='资料包名称包含的文字，不区分大小写')
             item.add_argument('--asset', type=int, action='append', default=[], help='资料包编号，可重复')
@@ -423,7 +591,7 @@ def parse_args(argv=None):
             item.add_argument('--replace', action='store_true', help='允许替换未通过摘要核对的已有文件')
     args = parser.parse_args(argv)
     if args.command in ['download', 'materialize']:
-        selected = args.course or getattr(args, 'name', []) or getattr(args, 'asset', []) or getattr(args, 'question', []) or getattr(args, 'path', [])
+        selected = args.course or getattr(args, 'year', []) or getattr(args, 'name', []) or getattr(args, 'asset', []) or getattr(args, 'question', []) or getattr(args, 'path', [])
         if not selected and not args.all:
             parser.error('请用 --course、--name、--asset、--question 或 --path 选择资料；全量获取须显式加 --all。')
         if selected and args.all:
@@ -435,12 +603,16 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    portal = portal_settings(args)
+    if portal:
+        portal_main(args, *portal)
+        return
     if args.command == 'courses':
         rows = load_questions(); counts = Counter(row['course_id'] for row in rows)
         emit([{'course_id': course, 'questions': count} for course, count in sorted(counts.items())], args.json)
         return
     if args.command == 'questions':
-        rows = select_questions(load_questions(), args.course, args.question)
+        rows = select_questions(load_questions(), args.course, args.question, args.year)
         total = len(rows)
         if args.limit:
             rows = rows[:args.limit]
@@ -451,6 +623,9 @@ def main(argv=None):
         if QUESTIONS.exists() and PDF_INDEX.exists():
             assets = add_course_assets(assets, load_questions(), read_json(PDF_INDEX))
         rows = select_assets(assets, args.course, args.name, args.asset)
+        if args.year:
+            chosen = {row['course_id'].casefold() for row in select_questions(load_questions(), args.course, [], args.year)}
+            rows = [row for row in rows if chosen.intersection(course.casefold() for course in row.get('courses', []))]
         if args.command == 'list':
             emit(plan_summary(rows), args.json); return
         if not rows:
@@ -465,7 +640,7 @@ def main(argv=None):
         emit({'files': results, 'output': str(args.output.resolve())}, args.json)
         return
     questions = load_questions()
-    selected = questions if args.all else (select_questions(questions, args.course, args.question) if args.course or args.question else [])
+    selected = questions if args.all else (select_questions(questions, args.course, args.question, args.year) if args.course or args.question or args.year else [])
     paths = (sorted({path for row in selected for path in row['paths']}) if not args.path
              else select_paths(questions, args.course, args.question, args.path))
     packages, fallback = package_groups(selected) if not args.path else ({}, 0)

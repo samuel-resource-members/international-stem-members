@@ -1,0 +1,62 @@
+# 会员题库 AI 接口
+
+把本站地址和会员密钥交给老师自己的 AI。不要登录 GitHub，不要克隆仓库，不要把密钥写进网址、查询参数或日志。
+
+密钥由会员在「账户」页或管理员在「管理 → AI 密钥」签发。它只显示一次，服务器只保存哈希，可以随时停用。停用、会员暂停或每日额度用尽后，接口立即拒绝。
+
+## 认证
+
+```
+Authorization: Bearer $STEM_MEMBER_KEY
+```
+
+只使用请求头。`?key=`、`?token=` 或其他查询参数里的密钥会被拒绝，且不会出现在响应里。
+
+## 先看下载量
+
+任意下载前先 dry-run。响应里的 `fileCount`、`knownBytes`、`dailyRemaining` 是将要传输的文件数、已知字节数和今日剩余额度。dry-run 不消耗下载额度。
+
+```sh
+curl -fsS -H "Authorization: Bearer $STEM_MEMBER_KEY" \
+  "https://stem-member-library.xpartara.workers.dev/api/v1/plan?course=AMC8&year=2024"
+curl -fsS -H "Authorization: Bearer $STEM_MEMBER_KEY" \
+  "https://stem-member-library.xpartara.workers.dev/api/v1/download?course=AMC8&year=2024&dry_run=1"
+```
+
+`knownBytes` 把同一资料包只计算一次。`kind` 为 `package` 的条目只能整包下载；`kind` 为 `member` 的条目会从分片 ZIP 中取出单个 PDF 或单题。
+
+## 读取目录
+
+- `GET /api/v1/courses`：课程、年份、文件数和已知字节数。
+- `GET /api/v1/courses/{courseId}`：该课程的年份和试卷。
+- `GET /api/v1/courses/{courseId}/years/{year}`：该年试卷。
+- `GET /api/v1/files?course=&year=&paper=&question=&path=&name=&limit=&cursor=`：文件清单。每条含 `bytes` 与 `sha256`（索引里有摘要时）、`path`、`member`、`asset` 和 `kind`。
+
+课程编号不区分大小写。`name` 按资料包名称包含匹配。`limit` 最大 100。没有筛选条件时列出文件会返回 `SELECTION_REQUIRED`。
+
+## 下载
+
+- 单个文件：`GET /api/v1/content?path=`，路径使用清单里的 `path`。
+- 单题：`GET /api/v1/content?question=`。只有一个可单独取出的文件时直接返回该文件；若题目只在整包里，返回 `WHOLE_PACKAGE`，再用 `asset` 下载整包。
+- 整包：`GET /api/v1/content?asset=`，`asset` 必须与资料包名称完全一致。
+- 课程或年份：`GET /api/v1/download?course=&year=`。能装进单次打包上限的多个小文件会打包成 ZIP；超过上限返回 `BUNDLE_TOO_LARGE` 和计划，请改成逐个 `content` 下载。
+- 响应头 `X-Content-SHA256` 是文件摘要。整包流式传输时该值来自目录索引，下载后仍要自行核对。
+- `X-Quota-Remaining-Bytes` 是当日剩余额度。额度按索引中的文件字节计算，默认每把密钥每个 UTC 日 512 MiB。超出返回 `QUOTA_EXCEEDED`，不再开始传输。
+
+重复筛选取交集。全库下载没有入口。
+
+## 本地脚本
+
+在已克隆的仓库里也可以把密钥交给 `scripts/member_download.py`。未设置密钥时，脚本仍使用原来的 GitHub CLI 流程。
+
+```sh
+export STEM_MEMBER_PORTAL="https://stem-member-library.xpartara.workers.dev"
+export STEM_MEMBER_KEY=会员密钥
+python3 scripts/member_download.py courses --json
+python3 scripts/member_download.py materialize --course AMC8 --year 2024 --dry-run
+python3 scripts/member_download.py materialize --course AMC8 --year 2024 --output resources
+```
+
+密钥也可以放在仅本人可读的文件里，用 `STEM_MEMBER_KEY_FILE` 指向它。不要把密钥写进命令参数。
+
+各考试试题与评分资料的版权归其权利人所有。

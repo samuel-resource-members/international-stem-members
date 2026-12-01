@@ -16,7 +16,33 @@
 
 激活后可以在网页中使用[题目检索](https://stem-member-library.xpartara.workers.dev/library)和[资源库](https://stem-member-library.xpartara.workers.dev/resources)。网页下载无需克隆仓库。
 
-## 3. 在电脑上连接仓库
+## 3. 把网站地址和会员密钥交给 AI
+
+登录后打开[账户](https://stem-member-library.xpartara.workers.dev/account)，生成一把会员密钥。管理员也可以在管理页为会员签发或停用。密钥只显示一次；网站只保存它的哈希，停用后立即失效。
+
+把下面两样东西交给自己的 AI 即可，不需要把 GitHub 账号交给它，也不需要克隆仓库：
+
+- 网站：`https://stem-member-library.xpartara.workers.dev`
+- 会员密钥：账户页生成的那一把
+
+接口说明在 [ai.txt](https://stem-member-library.xpartara.workers.dev/ai.txt)。AI 必须把密钥放在 `Authorization: Bearer` 请求头里，不能写进网址。下载前先看数量和字节数：
+
+```sh
+curl -fsS -H "Authorization: Bearer $STEM_MEMBER_KEY" \
+  "https://stem-member-library.xpartara.workers.dev/api/v1/plan?course=AMC8&year=2024"
+```
+
+确认 `knownBytes` 和 `dailyRemaining` 之后，再按课程、年份或单个文件下载。单个 PDF 或单题会从分片 ZIP 里取出；清单里 `kind` 为 `package` 的条目只能下载整包。每把密钥有每日下载上限，超过后接口会拒绝，不会把整库一次传出。
+
+已经克隆仓库时，原有脚本也可以改用这把密钥。未设置密钥时，脚本仍走下面的 GitHub 登录流程。
+
+```sh
+export STEM_MEMBER_PORTAL=https://stem-member-library.xpartara.workers.dev
+export STEM_MEMBER_KEY=账户页生成的会员密钥
+python3 scripts/member_download.py materialize --course AMC8 --year 2024 --dry-run
+```
+
+## 4. 在电脑上连接仓库
 
 需要批量取用时，可使用 [GitHub CLI](https://cli.github.com/) 与 Python 3.9 或以上版本。先检查 GitHub CLI 登录状态。
 
@@ -41,7 +67,7 @@ cd international-stem-members
 
 仓库包含题目索引与获取入口。PDF 和资料包保存在公开下载区，克隆仓库后仍需按需获取。
 
-## 4. 按课程或题号获取资料
+## 5. 按课程或题号获取资料
 
 查看可用课程、题号与资料包：
 

@@ -1,6 +1,6 @@
 'use strict';
 const app=document.getElementById('app');
-const messages={INVALID_INPUT:'请检查必填信息。',CODE_UNAVAILABLE:'激活码无效、已使用、已停用或与当前 GitHub 账号不符。',TOO_MANY_ATTEMPTS:'尝试次数较多，请稍后再试。',ACCOUNT_SUSPENDED:'会员访问已停用，请联系管理员。',ACTIVATION_REQUIRED:'请先激活会员。',FILE_SIZE_MISMATCH:'文件大小不符，请重新提交。',SUBMISSION_LIMIT:'今天提交的资料较多，请明天继续。',SIGN_IN_REQUIRED:'请重新登录。',RESOURCE_SERVICE_UNAVAILABLE:'资料暂时无法下载，请稍后重试。',GITHUB_REQUIRED:'请使用自己的 GitHub 账号登录。',GITHUB_UNAVAILABLE:'暂时无法登录，请稍后再试。',GITHUB_USER_NOT_FOUND:'没有找到这个 GitHub 账号，请核对用户名。',OWNER_ALREADY_ENABLED:'你的 GitHub 账号已经拥有管理权限。',MEMBER_ALREADY_ENABLED:'这个 GitHub 账号已经开通，请在会员列表管理。'};
+const messages={INVALID_INPUT:'请检查必填信息。',CODE_UNAVAILABLE:'激活码无效、已使用、已停用或与当前 GitHub 账号不符。',TOO_MANY_ATTEMPTS:'尝试次数较多，请稍后再试。',ACCOUNT_SUSPENDED:'会员访问已停用，请联系管理员。',ACTIVATION_REQUIRED:'请先激活会员。',FILE_SIZE_MISMATCH:'文件大小不符，请重新提交。',SUBMISSION_LIMIT:'今天提交的资料较多，请明天继续。',SIGN_IN_REQUIRED:'请重新登录。',RESOURCE_SERVICE_UNAVAILABLE:'资料暂时无法下载，请稍后重试。',GITHUB_REQUIRED:'请使用自己的 GitHub 账号登录。',GITHUB_UNAVAILABLE:'暂时无法登录，请稍后再试。',GITHUB_USER_NOT_FOUND:'没有找到这个 GitHub 账号，请核对用户名。',OWNER_ALREADY_ENABLED:'你的 GitHub 账号已经拥有管理权限。',MEMBER_ALREADY_ENABLED:'这个 GitHub 账号已经开通，请在会员列表管理。',KEY_LIMIT:'有效会员密钥已达 5 把，请先停用旧密钥。',KEY_UNAVAILABLE:'找不到这把密钥，或它已经停用。',KEY_NOT_IN_URL:'密钥不能放在网址里。',QUOTA_EXCEEDED:'今天的下载量已达上限。',ACCESS_KEY_REQUIRED:'需要会员密钥。',ACCESS_KEY_REJECTED:'会员密钥无效或已停用。'};
 let me=null;
 function h(tag,attrs={},...children){const n=document.createElement(tag);for(const [k,v]of Object.entries(attrs)){if(v===false||v==null)continue;if(k.startsWith('on'))n.addEventListener(k.slice(2),v);else n.setAttribute(k,v===true?'':String(v));}for(const child of children.flat(Infinity)){if(child==null||child===false)continue;n.append(child instanceof Node?child:document.createTextNode(String(child)));}return n;}
 const field=(label,name,type='text',attrs={})=>h('label',{},label,h('input',{name,type,required:true,...attrs}));
@@ -69,13 +69,24 @@ async function accountPage(){
   section.append(h('h3',{style:'margin-top:2rem'},'批量获取资料'),h('p',{},'公开教材目录可直接下载。批量获取工具的使用方法见指南。'),h('p',{},h('a',{href:'/guide',target:'_blank',rel:'noopener noreferrer'},'查看获取方法')),copy,h('pre',{class:'code-box'},instructions));
  }
  await render();
+ const keys=h('section',{class:'panel narrow',style:'margin-top:1.5rem'});
+ body.append(keys);
+ async function renderKeys(flash){
+  const data=await api('/api/keys');
+  const form=h('form',{},field('备注（可选）','label','text',{required:false,maxlength:100,placeholder:'例如：课堂助手'}),h('button',{type:'submit'},'生成会员密钥'));
+  keys.replaceChildren(h('h2',{},'给 AI 的会员密钥'),h('p',{},'把网站地址和会员密钥交给自己的 AI。密钥只在生成时完整显示一次，可以随时停用。'),h('p',{},h('a',{href:'/ai.txt',target:'_blank',rel:'noopener noreferrer'},'查看 AI 接口说明')),form);
+  controlled(form,async values=>{const created=await api('/api/keys',{label:values.get('label')});const prompt='请使用会员密钥访问题库，不要登录 GitHub，不要克隆仓库。\n网站：'+location.origin+'\n会员密钥：'+created.secret+'\n说明：'+location.origin+'/ai.txt\n先 dry-run 查看下载量，再按课程、年份或单个文件下载。密钥放在 Authorization 头，不要写进网址。';await renderKeys(h('div',{},notice('请立即复制会员密钥。离开此页后无法再次查看。'),h('pre',{class:'code-box'},prompt)));});
+  if(flash)keys.append(flash);
+  if(data.keys.length)keys.append(table(['密钥','备注','最近使用','操作'],data.keys.map(row=>h('tr',{},h('td',{},row.prefix+'…'),h('td',{},row.label||'—'),h('td',{},row.revokedAt?'已停用':formatDate(row.lastUsedAt)),h('td',{},row.revokedAt?'—':h('button',{type:'button',class:'secondary compact',onclick:async()=>{try{await api('/api/keys/'+row.id+'/revoke',{});await renderKeys();}catch(error){keys.append(notice(error.message,true));}}},'停用'))))));
+ }
+ await renderKeys();
 }
 function downloadCodes(rows){const csv='\ufeffGitHub账号,专属激活码\r\n'+rows.map(x=>x.githubLogin+','+x.code).join('\r\n')+'\r\n',url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=h('a',{href:url,download:'会员激活码.csv'});a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function table(headings,rows){return h('div',{class:'table-wrap'},h('table',{},h('thead',{},h('tr',{},headings.map(x=>h('th',{},x)))),h('tbody',{},rows)));}
 async function adminPage(tab='codes',flash=''){
  const body=page('会员管理','开通会员、管理访问权限与审核共享资料。');
  if(flash)body.append(notice(flash));
- body.append(h('div',{class:'tabs',role:'tablist'},[['codes','激活码'],['members','会员'],['review','资料审核']].map(([value,label])=>h('button',{type:'button',role:'tab','aria-selected':value===tab,onclick:()=>adminPage(value).catch(e=>body.append(notice(e.message,true)))},label))));
+ body.append(h('div',{class:'tabs',role:'tablist'},[['codes','激活码'],['members','会员'],['keys','AI 密钥'],['review','资料审核']].map(([value,label])=>h('button',{type:'button',role:'tab','aria-selected':value===tab,onclick:()=>adminPage(value).catch(e=>body.append(notice(e.message,true)))},label))));
  if(tab==='codes'){
   const form=h('form',{class:'code-form'},field('会员 GitHub 用户名','githubUsername','text',{autocomplete:'off',maxlength:39,placeholder:'例如 octocat'}),field('备注（可选）','label','text',{required:false,maxlength:100}),field('激活期限（可选）','expiresAt','datetime-local',{required:false}),h('button',{type:'submit'},'生成专属激活码')),issued=h('div');body.append(form,issued);
   controlled(form,async values=>{const {codes}=await api('/api/admin/codes',{githubUsername:values.get('githubUsername').trim(),label:values.get('label'),expiresAt:values.get('expiresAt')?new Date(values.get('expiresAt')).getTime():null});issued.replaceChildren(notice('请将此专属激活码发给 @'+codes[0].githubLogin+'。完整激活码仅在生成时显示，请及时保存。'),h('pre',{class:'code-box'},codes.map(x=>'@'+x.githubLogin+' · '+x.code).join('\n')),h('div',{class:'actions'},h('button',{class:'secondary compact',type:'button',onclick:()=>navigator.clipboard.writeText(codes.map(x=>x.code).join('\n'))},'复制激活码'),h('button',{class:'secondary compact',type:'button',onclick:()=>downloadCodes(codes)},'保存激活码')));await list();});
@@ -95,6 +106,17 @@ async function adminPage(tab='codes',flash=''){
   });
   body.append(message,table(['GitHub 账号','权限','会员状态','仓库访问','开通时间','操作'],rows));
 
+ }else if(tab==='keys'){
+  const {members}=await api('/api/admin/members');
+  const selectable=members.filter(row=>row.role!=='admin');
+  const member=h('select',{'aria-label':'会员'},selectable.map(row=>h('option',{value:row.id},'@'+row.github_login)));
+  const form=h('form',{class:'code-form'},h('label',{},'会员',member),field('备注（可选）','label','text',{required:false,maxlength:100}),h('button',{type:'submit'},'签发会员密钥'));
+  const issued=h('div'),listing=h('div',{style:'margin-top:2rem'});
+  body.append(h('p',{},'为会员签发或停用 AI 访问密钥。完整密钥只在签发时显示，请交给会员本人。'),form,issued,listing);
+  async function load(){if(!selectable.length){listing.replaceChildren(notice('还没有可签发密钥的会员。'));return;}const {keys}=await api('/api/admin/members/'+member.value+'/keys');listing.replaceChildren(table(['密钥','备注','状态','操作'],keys.map(row=>h('tr',{},h('td',{},row.prefix+'…'),h('td',{},row.label||'—'),h('td',{},row.revokedAt?'已停用':'有效'),h('td',{},row.revokedAt?'—':h('button',{type:'button',class:'secondary compact',onclick:async()=>{try{await api('/api/admin/keys/'+row.id+'/revoke',{});await load();}catch(error){issued.replaceChildren(notice(error.message,true));}}},'停用'))))));}
+  member.addEventListener('change',()=>load().catch(error=>issued.replaceChildren(notice(error.message,true))));
+  controlled(form,async values=>{const created=await api('/api/admin/members/'+member.value+'/keys',{label:values.get('label')});issued.replaceChildren(notice('请把这把会员密钥交给该会员。完整密钥只显示这一次。'),h('pre',{class:'code-box'},created.secret));await load();});
+  await load();
  }else{
   let current=1;const status=h('select',{'aria-label':'审核状态'},[['pending','待审核'],['approved','已收入题库'],['rejected','未通过']].map(([value,label])=>h('option',{value},label))),listing=h('div',{class:'stack'}),pager=h('div',{class:'pager'});body.append(status,listing,pager);
   async function load(){const data=await api('/api/admin/submissions?status='+status.value+'&page='+current);if(current>data.pages){current=data.pages;return load();}listing.replaceChildren(...data.submissions.map(row=>submissionCard(row,true,load)));if(!data.submissions.length)listing.append(notice('暂时没有这一状态的资料。'));pager.replaceChildren(h('button',{class:'secondary compact',disabled:current<=1,onclick:()=>{current--;load();}},'上一页'),h('span',{class:'muted'},`${current} / ${data.pages} · ${data.total} 份资料`),h('button',{class:'secondary compact',disabled:current>=data.pages,onclick:()=>{current++;load();}},'下一页'));}
