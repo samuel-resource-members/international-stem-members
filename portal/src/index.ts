@@ -10,13 +10,16 @@ import { resolveGitHubUser } from './github';
 import { submissionRoutes } from './submissions';
 import { readJson as json } from './http';
 import { MEMBER_REPOSITORY, repositorySyncStatement, repositoryStatus, syncRepositoryAccess } from './github-access';
+import { registerAdminKeyRoutes, registerAiRoutes, registerOwnedKeyRoutes } from './ai-routes';
 
 export type Identity = NonNullable<Awaited<ReturnType<typeof identity>>>;
-export type Bindings = {Bindings:AppEnv;Variables:{identity:Identity}};
+export type Bindings = {Bindings:AppEnv;Variables:{identity:Identity;accessKeyId:string}};
 const app = new Hono<Bindings>();
 app.use('*',secureHeaders({contentSecurityPolicy:{defaultSrc:["'self'"],scriptSrc:["'self'"],styleSrc:["'self'","'unsafe-inline'"],imgSrc:["'self'",'data:','blob:'],connectSrc:["'self'"],fontSrc:["'self'",'data:'],frameAncestors:["'none'"],baseUri:["'none'"],formAction:["'self'"]},referrerPolicy:'no-referrer'}));
 app.use('*',async(c,next)=>{
   c.header('Cache-Control','private, no-store');c.header('X-Robots-Tag','noindex, nofollow');
+  const query=new URL(c.req.url).searchParams;
+  if(['key','access_key','api_key','token','authorization'].some(name=>query.has(name))) return c.json({error:'KEY_NOT_IN_URL'},400);
   if(!['GET','HEAD','OPTIONS'].includes(c.req.method)) {
     if(c.req.header('Origin')!==c.env.APP_URL || ['cross-site','same-site'].includes(c.req.header('Sec-Fetch-Site')||'')) return c.json({error:'INVALID_ORIGIN'},403);
   }
@@ -33,6 +36,7 @@ const publicDocuments=new Map([
   ['/guide',{asset:'/guide.html',type:'text/html; charset=utf-8'}],
   ['/guide.md',{asset:'/guide.md',type:'text/markdown; charset=utf-8'}],
   ['/llms.txt',{asset:'/llms.txt',type:'text/plain; charset=utf-8'}],
+  ['/ai.txt',{asset:'/ai.txt',type:'text/plain; charset=utf-8'}],
 ]);
 app.get('*',async(c,next)=>{
   if(publicAssets.has(c.req.path)) return c.env.ASSETS.fetch(c.req.raw);
@@ -40,7 +44,7 @@ app.get('*',async(c,next)=>{
   if(document||['/','/activate','/reset-password'].includes(c.req.path)){
     const response=await c.env.ASSETS.fetch(new Request(new URL(document?.asset||'/index.html',c.req.url)));
     const headers=new Headers(response.headers);
-    headers.set('Link','</guide.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby"');
+    headers.set('Link','</guide.md>; rel="alternate"; type="text/markdown", </llms.txt>; rel="describedby", </ai.txt>; rel="describedby"');
     if(document)headers.set('Content-Type',document.type);
     return new Response(response.body,{status:response.status,headers});
   }
@@ -58,6 +62,7 @@ app.all('/api/auth/*',async c=>{
   if(!c.env.GITHUB_CLIENT_ID||!c.env.GITHUB_CLIENT_SECRET)return c.json({error:'GITHUB_UNAVAILABLE'},503);
   return createAuth(c.env).api.signInSocial({body:{provider:'github',callbackURL:c.env.APP_URL+'/activate',errorCallbackURL:c.env.APP_URL+'/?error=github'},headers:c.req.raw.headers,asResponse:true});
 });
+registerAiRoutes(app);
 app.get('/api/me',async c=>{
   const who=await identity(c.req.raw,c.env);
   if(!who)return c.json({error:'SIGN_IN_REQUIRED'},401);
@@ -78,6 +83,7 @@ app.use('*',async(c,next)=>{
   if(!who.membership||who.membership.status!=='active') return c.json({error:who.membership?'ACCOUNT_SUSPENDED':'ACTIVATION_REQUIRED'},403);
   c.set('identity',who);await next();
 });
+registerOwnedKeyRoutes(app);
 app.get('/api/resources',c=>c.json({resources}));
 app.get('/api/repository',async c=>{
   const who=c.get('identity');
@@ -93,6 +99,7 @@ app.post('/api/repository/sync',async c=>{
 });
 app.on(['GET','HEAD'],'/download/:id',c=>downloadResource(c.req.raw,c.req.param('id'),c.env));
 app.use('/api/admin/*',async(c,next)=>{if(c.get('identity').membership?.role!=='admin')return c.json({error:'OWNER_ONLY'},403);await next();});
+registerAdminKeyRoutes(app);
 app.get('/api/admin/repository-health',async c=>{
   const response=await c.env.REPOSITORY_ACCESS.fetch('https://access.internal/health');
   return c.json(await response.json(),response.ok?200:503);
@@ -140,6 +147,7 @@ app.route('/',submissionRoutes);
 app.get('*',async c=>{
   if(c.req.path==='/admin'&&c.get('identity').membership?.role!=='admin')return c.json({error:'OWNER_ONLY'},403);
   if(['/resources','/submit','/account','/admin'].includes(c.req.path)) return c.env.ASSETS.fetch(new Request(new URL('/index.html',c.req.url)));
+  if(c.req.path==='/ai-index.json'||c.req.path==='/ai-fixture.zip') return c.json({error:'NOT_FOUND'},404);
   if(c.req.path==='/library') return c.env.ASSETS.fetch(new Request(new URL('/library.html',c.req.url)));
   return c.env.ASSETS.fetch(c.req.raw);
 });

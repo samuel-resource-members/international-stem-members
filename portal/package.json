@@ -4,9 +4,9 @@
   "type": "module",
   "packageManager": "npm@11.12.0",
   "scripts": {
-    "test": "node scripts/test.mjs",
+    "test": "node --experimental-strip-types --test test/zip-member.test.ts test/release-source.test.ts && node scripts/test.mjs && python3 scripts/test_ai_index.py",
     "check": "wrangler types --include-runtime=false && tsc --noEmit",
-    "build": "python3 scripts/build_catalogue.py && node scripts/build_guide.mjs",
+    "build": "python3 scripts/build_catalogue.py && python3 scripts/build_ai_index.py && node scripts/build_guide.mjs",
     "dev": "wrangler dev --port 8797 --ip 127.0.0.1",
     "deploy": "wrangler deploy"
   },

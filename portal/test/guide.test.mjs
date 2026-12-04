@@ -35,7 +35,16 @@ test('the entry page and discovery document lead to public instructions',async()
   const discovery=await fetch(base+'/llms.txt');
   assert.equal(discovery.status,200);
   assert.match(discovery.headers.get('content-type'),/^text\/plain;\s*charset=utf-8/i);
-  assert.match(await discovery.text(),/\[会员使用指南\]\(https:\/\/stem-member-library\.xpartara\.workers\.dev\/guide\.md\)/);
+  const discoveryText=await discovery.text();
+  assert.match(discoveryText,/\[会员使用指南\]\(https:\/\/stem-member-library\.xpartara\.workers\.dev\/guide\.md\)/);
+  assert.match(discoveryText,/\/ai\.txt/);
+  const agent=await fetch(base+'/ai.txt');
+  assert.equal(agent.status,200);
+  const instructions=await agent.text();
+  assert.match(instructions,/Authorization: Bearer/);
+  assert.match(instructions,/dry_run=1/);
+  assert.match(instructions,/不要把密钥写进网址/);
+  assert.doesNotMatch(instructions,/smk_[A-Za-z0-9_-]{20,}/);
 });
 
 for(const path of ['/README.md','/guide/README.md','/guide.html','/data/questions.json','/catalogue/manifest.json','/api/admin/codes']){

@@ -43,6 +43,16 @@ python3 scripts/build_public_catalog.py
 
 `portal/scripts/build_catalogue.py` 从既有 `index.html` 读取题目，并按实际题目身份生成题数和课程数。构建仍需要已核验的 `.admin/transfer-receipt.json`，题目下载映射到原有授权下载入口。构建与部署分开进行。
 
+## 用会员密钥按需取得原文件
+
+老师可以把会员站地址和自己的会员密钥交给 AI，无需 GitHub 登录或克隆仓库。接口说明见会员站 `/ai.txt`，迁移到私有仓库前的检查见 [private-release-migration.md](private-release-migration.md)。已有脚本在设置 `STEM_MEMBER_PORTAL` 和 `STEM_MEMBER_KEY` 后走新接口，未设置时仍使用本机 GitHub CLI。下载前先加 `--dry-run` 查看文件数和字节数。
+
+```sh
+export STEM_MEMBER_PORTAL=https://stem-member-library.xpartara.workers.dev
+export STEM_MEMBER_KEY=账户页生成的会员密钥
+python3 scripts/member_download.py materialize --course amc8 --year 2024 --dry-run
+```
+
 ## 按需取得原文件
 
 公开目录支持免登录浏览。批量下载工具使用本机 GitHub CLI。列出课程与题号，再按需恢复单题文件：

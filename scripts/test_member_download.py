@@ -3,9 +3,12 @@ import hashlib
 import importlib.util
 import io
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 import tempfile
 import subprocess
+import threading
 import unittest
 from unittest import mock
 import zipfile
@@ -284,6 +287,69 @@ class MemberDownloads(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertIn('账号', str(error.exception))
         self.assertNotIn('网络', str(error.exception))
+
+
+class PortalKeyDownloads(unittest.TestCase):
+    def test_key_download_checks_the_plan_and_never_prints_the_key(self):
+        secret = 'smk_localtestkeyvalue-not-real-000000000000'
+        pdf = b'%PDF-1.4\nfake\n'
+        digest = hashlib.sha256(pdf).hexdigest()
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get('Authorization')))
+                if self.headers.get('Authorization') != 'Bearer ' + secret:
+                    body = json.dumps({'error': 'ACCESS_KEY_REJECTED', 'echo': secret}).encode()
+                    self.send_response(401)
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path.startswith('/api/v1/plan'):
+                    body = json.dumps({'dryRun': True, 'fileCount': 1, 'knownBytes': len(pdf), 'dailyRemaining': 50,
+                                       'files': [{'kind': 'member', 'path': 'questions/demo.pdf', 'bytes': len(pdf), 'sha256': digest}]}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path.startswith('/api/v1/content'):
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/pdf')
+                    self.send_header('X-Content-SHA256', digest)
+                    self.end_headers()
+                    self.wfile.write(pdf)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                return
+
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        try:
+            env = {'STEM_MEMBER_PORTAL': base, 'STEM_MEMBER_KEY': secret}
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(m, 'gh') as gh, tempfile.TemporaryDirectory() as folder:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    m.main(['materialize', '--course', 'DEMO', '--year', '2024', '--dry-run'])
+                self.assertIn('待下载 1 项', output.getvalue())
+                self.assertNotIn(secret, output.getvalue())
+                gh.assert_not_called()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    m.main(['materialize', '--course', 'DEMO', '--year', '2024', '--output', folder])
+                self.assertEqual((Path(folder) / 'questions/demo.pdf').read_bytes(), pdf)
+            with mock.patch.dict(os.environ, {'STEM_MEMBER_PORTAL': base, 'STEM_MEMBER_KEY': 'smk_wrong'}, clear=False):
+                with self.assertRaises(m.DownloadError) as error:
+                    m.main(['courses'])
+            self.assertNotIn(secret, str(error.exception))
+            self.assertNotIn('smk_wrong', str(error.exception))
+        finally:
+            server.shutdown()
 
 
 if __name__ == '__main__':
